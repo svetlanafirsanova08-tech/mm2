@@ -1,12 +1,209 @@
-
-
-local time = tick()
-local TeleportService = game:GetService("TeleportService")
+-- =====================================================================
+-- FARM SCRIPT (HTTP controlled) — Xeno / autoexec, без GUI
+-- FindAndJoin: точная логика из проверенного скрипта (10 стр, playing<4, Servers[min(1000,#)])
+-- =====================================================================
+local TweenService = game:GetService("TweenService")
+local VirtualUser = game:GetService("VirtualUser")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local MarketplaceService = game:GetService("MarketplaceService")
 local HttpService = game:GetService("HttpService")
-local PlaceId = 142823291
-print("start")
+local TeleportService = game:GetService("TeleportService")
+local GuiService = game:GetService("GuiService")
+
+local LocalPlayer = Players.LocalPlayer
+local BASE_URL = "http://127.0.0.1:5000"
+local USER_ID = LocalPlayer.UserId
+
+local SCRIPT_URL = "https://raw.githubusercontent.com/getikgd-tech/mm2/refs/heads/main/mm2"
+local PlaceId = game.PlaceId
+
+math.randomseed(tick())
+
+-- =====================================================================
+-- СОСТОЯНИЯ
+-- =====================================================================
+local haveelite = nil
+local cont = false
+local needflingmur = false
+local flagfling = true
+local map = nil
+local hackhere = false
+local hackhereon = false
+local pr = true
+
+local allcoin = 0
+local startcoin = 0
+local alltimestart = tick()
+local scriptStartTime = tick()
+
+local coinformat = nil
+local vkl = false
+local ingame = nil
+local canfarm = true
+local needkill = false
+local Character = nil
+local RootPart = nil
+local antiflingstart = false
+local TCharacter = nil
+local THumanoid = nil
+local TRootPart = nil
+local OldPosLocalPlayer = nil
+local OldPosTargetPlayer = nil
+local OldCFrameLocalPlayer = nil
+
+local hackers = {}
+local bots = {}
+local stats = {
+    StartScriptTime = tick(),
+    antiflingstart = false,
+    fling = false,
+    ingame = nil,
+}
+
+local cachedMurderer = nil
+local lastHopTime = 0
+local hopInProgress = false
+local antiflingDisabledForFling = false
+local visitedServers = {}
+
+local NO_HOP_AFTER_START = 300
+local MIN_FARM_SPEED = 500
+
+-- анти-AFK
+LocalPlayer.Idled:Connect(function()
+    VirtualUser:CaptureController()
+    VirtualUser:ClickButton2(Vector2.new())
+end)
+
+-- =====================================================================
+-- HTTP helpers
+-- =====================================================================
+local function http_post(path, body)
+    local url = BASE_URL .. path
+    local payload = HttpService:JSONEncode(body)
+    if type(request) == "function" then
+        local ok, res = pcall(function()
+            return request({
+                Url = url,
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = payload,
+            })
+        end)
+        if ok and res and res.Body then
+            local ok2, dec = pcall(function() return HttpService:JSONDecode(res.Body) end)
+            if ok2 then return dec end
+        else
+            warn("[HTTP] request failed: " .. tostring(res))
+        end
+        return nil
+    end
+    local ok, res = pcall(function()
+        return HttpService:PostAsync(url, payload, Enum.HttpContentType.ApplicationJson)
+    end)
+    if ok and res then
+        local ok2, dec = pcall(function() return HttpService:JSONDecode(res) end)
+        if ok2 then return dec end
+    else
+        warn("[HTTP] PostAsync failed: " .. tostring(res))
+    end
+    return nil
+end
+
+local function current_states()
+    return {
+        farm = vkl,
+        fling = needflingmur,
+        kill = needkill,
+        antifling = antiflingstart,
+        avoidhacks = hackhereon,
+    }
+end
+
+local handle_command -- forward
+
+local function apply_states_from_server(states)
+    if type(states) ~= "table" then return end
+    if states.farm ~= nil and states.farm ~= vkl then
+        handle_command(states.farm and "farm_on" or "farm_off")
+    end
+    if states.fling ~= nil and states.fling ~= needflingmur then
+        handle_command(states.fling and "fling_on" or "fling_off")
+    end
+    if states.kill ~= nil and states.kill ~= needkill then
+        handle_command(states.kill and "kill_on" or "kill_off")
+    end
+    if states.antifling ~= nil and states.antifling ~= antiflingstart then
+        handle_command(states.antifling and "antifling_on" or "antifling_off")
+    end
+    if states.avoidhacks ~= nil and states.avoidhacks ~= hackhereon then
+        handle_command(states.avoidhacks and "avoidhacks_on" or "avoidhacks_off")
+    end
+end
+
+local function register_client()
+    local res = http_post("/register", {
+        userid = USER_ID,
+        states = current_states(),
+    })
+    if res then
+        if res.commands then
+            for _, cmd in ipairs(res.commands) do
+                if handle_command then handle_command(cmd) end
+            end
+        end
+        if res.states then
+            apply_states_from_server(res.states)
+        end
+    end
+end
+
+-- =====================================================================
+-- ПОДСЧЁТ МОНЕТ
+-- =====================================================================
+local function coinsave(coinnumber)
+    if startcoin ~= coinnumber then
+        if startcoin == 50 and coinnumber ~= 50 then
+            startcoin = 0
+            allcoin += coinnumber - startcoin
+            startcoin = coinnumber
+        else
+            if coinnumber - startcoin > 0 then
+                allcoin += coinnumber - startcoin
+                startcoin = coinnumber
+            else
+                startcoin = 0
+                allcoin += coinnumber - startcoin
+                startcoin = coinnumber
+            end
+        end
+    end
+end
+
+-- =====================================================================
+-- SERVER HOP (ТОЧНАЯ ЛОГИКА ИЗ ПРОВЕРЕННОГО СКРИПТА)
+-- =====================================================================
+local function queueSelf()
+    local ok = pcall(function()
+        queue_on_teleport(string.format(
+            'loadstring(game:HttpGet(%q))()',
+            SCRIPT_URL
+        ))
+    end)
+    if ok then
+        print("[Requeue] перезапуск настроен")
+    else
+        warn("[HOP] queue_on_teleport failed")
+    end
+end
+
 local function FindAndJoin()
+    if hopInProgress then return end
+    hopInProgress = true
+
     local Servers, Cursor = {}, ""
 
     for _ = 1, 10 do
@@ -14,10 +211,23 @@ local function FindAndJoin()
         if Cursor ~= "" then Url ..= "&cursor="..Cursor end
 
         local ok, r = pcall(request, {Url = Url, Method = "GET"})
-        if not (ok and r.StatusCode == 200) then break end
+        if not (ok and r and r.StatusCode == 200) then
+            local code = r and r.StatusCode or "nil"
+            warn("[HOP] API fail: " .. tostring(code))
+            if code == 429 then
+                warn("[HOP] Rate limited, ждём 20 сек...")
+                task.wait(20)
+            end
+            break
+        end
 
-        local Data = HttpService:JSONDecode(r.Body)
-        for _, Srv in ipairs(Data.data) do
+        local okDec, Data = pcall(function() return HttpService:JSONDecode(r.Body) end)
+        if not okDec or not Data then
+            warn("[HOP] JSONDecode failed")
+            break
+        end
+
+        for _, Srv in ipairs(Data.data or {}) do
             if Srv.playing < 4 and Srv.id ~= game.JobId then
                 Servers[#Servers + 1] = Srv.id
             end
@@ -28,28 +238,640 @@ local function FindAndJoin()
         task.wait(0.2)
     end
 
+    warn("[HOP] Найдено серверов (playing < 4): " .. #Servers)
+
     if #Servers > 0 then
         TeleportService:TeleportToPlaceInstance(PlaceId, Servers[math.min(1000, #Servers)], Players.LocalPlayer)
     else
+        warn("[HOP] Список пуст — случайный телепорт")
         TeleportService:Teleport(PlaceId, Players.LocalPlayer)
     end
-end
-while tick() - time<10 do
-    task.wait()
+
+    lastHopTime = tick()
+    hopInProgress = false
 end
 
-    queue_on_teleport('loadstring(game:HttpGet("https://raw.githubusercontent.com/svetlanafirsanova08-tech/mm2/refs/heads/main/3"))()')
-    print("[Requeue] перезапуск настроен")
-FindAndJoin()
+local function hopToGoodServer()
+    local ok, err = pcall(function()
+        FindAndJoin()
+    end)
+    if not ok then
+        warn("[HOP] hopToGoodServer error: " .. tostring(err))
+        hopInProgress = false
+        return false
+    end
+    return true
+end
+
 pcall(function()
-    local GuiService = game:GetService("GuiService")
     GuiService.ErrorMessageChanged:Connect(function(msg)
         if msg and msg ~= "" then
+            warn("[HOP] Teleport error: " .. tostring(msg))
             task.wait(0.5)
+            hopInProgress = false
             FindAndJoin()
         end
     end)
 end)
 
+-- =====================================================================
+-- ПРОВЕРКА ХОПА
+-- =====================================================================
+task.spawn(function()
+    repeat task.wait() until game:IsLoaded()
+    task.wait(5)
 
+    while true do
+        local others = 0
+        for _, p in pairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then others += 1 end
+        end
+        local total = others + 1
+        local elapsed = tick() - scriptStartTime
 
+        local needHop = false
+        local reason = ""
+
+        if total <= 1 then
+            needHop = true
+            reason = "игроков <= 1 (сразу)"
+        elseif total > 6 then
+            needHop = true
+            reason = "игроков > 6 (сразу)"
+        elseif elapsed > NO_HOP_AFTER_START then
+            local finaltime = math.max(1, tick() - alltimestart)
+            local farmSpeed = allcoin / finaltime
+            if farmSpeed < MIN_FARM_SPEED then
+                needHop = true
+                reason = "скорость фарма " .. tostring(math.floor(farmSpeed)) .. " < 500 (после 5 мин)"
+            end
+        end
+
+        if needHop and (tick() - lastHopTime > 30) and not hopInProgress then
+            warn("[HOP] Хопаемся: " .. reason .. " (всего игроков: " .. total .. ")")
+            hopToGoodServer()
+        end
+
+        task.wait(15)
+    end
+end)
+
+-- =====================================================================
+-- ANTIFLING
+-- =====================================================================
+antifling = nil
+function antiflingstartrender()
+    if antifling then
+        antifling:Disconnect()
+        antifling = nil
+    end
+    antifling = RunService.Stepped:Connect(function()
+        if antiflingstart == false then
+            return
+        end
+        if antiflingDisabledForFling then
+            return
+        end
+        for _, player in pairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and player.Character then
+                for _, part in pairs(player.Character:GetDescendants()) do
+                    if part:IsA("BasePart") then
+                        part.CanCollide = false
+                    end
+                end
+            end
+        end
+    end)
+end
+
+-- =====================================================================
+-- ELITE
+-- =====================================================================
+function hasGamepass()
+    local okEvent, ev = pcall(function()
+        return ReplicatedStorage.Remotes.Events.GetEvents:InvokeServer()
+    end)
+    if okEvent and type(ev) == "table" then
+        for _, data in pairs(ev) do
+            if type(data) == "table" and data.Status == "Started" then
+                return true
+            end
+        end
+    end
+    local okPass, owns = pcall(function()
+        return MarketplaceService:UserOwnsGamePassAsync(LocalPlayer.UserId, 429957)
+    end)
+    return okPass and owns == true
+end
+
+while cont == false do
+    local info = hasGamepass()
+    if info == true or info == false then
+        haveelite = info
+        cont = true
+    end
+end
+
+-- =====================================================================
+-- NOCLIP
+-- =====================================================================
+local function noclipfarm2(tf)
+    if LocalPlayer.Character then
+        for _, i in pairs(LocalPlayer.Character:GetChildren()) do
+            if i:IsA("BasePart") and i.Name ~= "HumanoidRootPart" then
+                i.CanCollide = tf
+            end
+        end
+    end
+end
+
+local function noclipfarm()
+    if canfarm == true then noclipfarm2(false) else noclipfarm2(true) end
+end
+
+-- =====================================================================
+-- MURDERER
+-- =====================================================================
+local function GetMurderer()
+    local ok, result = pcall(function()
+        local roles = ReplicatedStorage:FindFirstChild("GetPlayerData", true):InvokeServer()
+        for name, data in pairs(roles) do
+            if data.Role == "Murderer" and name ~= LocalPlayer.Name then
+                return name
+            end
+        end
+    end)
+    if ok and result then
+        return result
+    end
+    return nil
+end
+
+task.spawn(function()
+    while true do
+        task.wait(1)
+        if stats.ingame == true then
+            local m = GetMurderer()
+            if m then
+                cachedMurderer = m
+            end
+        else
+            if cachedMurderer then
+                local mp = Players:FindFirstChild(cachedMurderer)
+                if not mp or not mp.Character then
+                    cachedMurderer = nil
+                else
+                    local hum = mp.Character:FindFirstChildOfClass("Humanoid")
+                    if not hum or hum.Health <= 0 then
+                        cachedMurderer = nil
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- =====================================================================
+-- FLING (Touch Fling / walkfling) + телепорт к мёрдеру каждый кадр
+-- =====================================================================
+local touchFlingRunning = false
+local touchFlingThread = nil
+
+function flingstart(MurderNick)
+    local TargetPlayer = Players:FindFirstChild(MurderNick)
+    if not TargetPlayer or not TargetPlayer.Character then return end
+
+    local targetHum = TargetPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if not targetHum or targetHum.Health <= 0 then
+        warn("[FLING] Мёрдер мёртв — отмена")
+        return
+    end
+
+    local trp = TargetPlayer.Character:FindFirstChild("HumanoidRootPart")
+    if not trp then return end
+
+    local startTargetPos = trp.Position
+
+    antiflingDisabledForFling = true
+    touchFlingRunning = true
+
+    local movel = 0.1
+    local lp = Players.LocalPlayer
+
+    local function loop()
+        while touchFlingRunning do
+            RunService.Heartbeat:Wait()
+
+            local th = TargetPlayer.Character and TargetPlayer.Character:FindFirstChildOfClass("Humanoid")
+            if not th or th.Health <= 0 then
+                warn("[FLING] Мёрдер умер — стоп")
+                touchFlingRunning = false
+                break
+            end
+            local tr = th.RootPart
+            if not tr then
+                touchFlingRunning = false
+                break
+            end
+            if (tr.Position - startTargetPos).Magnitude > 1000 then
+                warn("[FLING] Мёрдер отлетел > 1000 — стоп")
+                touchFlingRunning = false
+                break
+            end
+            if GetMurderer() == nil then
+                warn("[FLING] GetMurderer() == nil — стоп")
+                touchFlingRunning = false
+                break
+            end
+
+            local c = lp.Character
+            local hrp = c and c:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                -- ТЕЛЕПОРТ К МЁРДЕРУ КАЖДЫЙ КАДР
+                hrp.CFrame = CFrame.new(tr.Position)
+
+                local vel = hrp.Velocity
+                hrp.Velocity = vel * 10000 + Vector3.new(0, 10000, 0)
+                RunService.RenderStepped:Wait()
+                hrp.Velocity = vel
+                RunService.Stepped:Wait()
+                hrp.Velocity = vel + Vector3.new(0, movel, 0)
+                movel = -movel
+            end
+        end
+        antiflingDisabledForFling = false
+    end
+
+    touchFlingThread = coroutine.create(loop)
+    coroutine.resume(touchFlingThread)
+end
+
+function fllingmurder()
+    local murderer = GetMurderer() or cachedMurderer
+    if murderer then
+        local mp = Players:FindFirstChild(murderer)
+        if mp and mp.Character then
+            local hum = mp.Character:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                flingstart(murderer)
+            else
+                warn("[FLING] Мёрдер " .. murderer .. " мёртв — пропуск")
+            end
+        end
+    else
+        warn("[FLING] Мёрдер не найден (GetMurderer nil, кэш пуст)")
+    end
+    return tick()
+end
+
+task.spawn(function()
+    local lastFlingTime = 0
+    while true do
+        task.wait(0.5)
+        if needflingmur == true and stats.ingame == false and tick() - lastFlingTime > 10 then
+            local murderer = GetMurderer() or cachedMurderer
+            local alive = false
+            if murderer then
+                local mp = Players:FindFirstChild(murderer)
+                if mp and mp.Character then
+                    local hum = mp.Character:FindFirstChildOfClass("Humanoid")
+                    if hum and hum.Health > 0 then
+                        alive = true
+                    end
+                end
+            end
+            if alive then
+                warn("[FLING] Ты мёртв, мёрдер жив — запускаю Touch Fling")
+                lastFlingTime = fllingmurder()
+            else
+                warn("[FLING] Ты мёртв, но мёрдер мёртв/вышел — пропуск")
+                lastFlingTime = tick()
+            end
+        end
+    end
+end)
+
+-- =====================================================================
+-- FLY / COINS
+-- =====================================================================
+function flyTo(target, speed)
+    local suc, needret1, needret2 = pcall(function()
+        local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+        local root = character:WaitForChild("HumanoidRootPart")
+        local distance = (target.Position - root.Position).Magnitude
+        local tweenInfo = TweenInfo.new(distance / speed, Enum.EasingStyle.Linear)
+        local tween = TweenService:Create(root, tweenInfo, {CFrame = CFrame.new(target.Position.X, target.Position.Y, target.Position.Z)})
+        tween:Play()
+        return distance / speed, tween
+    end)
+    if suc == true then return needret1, needret2 end
+end
+
+function getcoinbag()
+    local suc, needret1 = pcall(function()
+        while ingame == false do task.wait(0.1) end
+        for _, bag in pairs(LocalPlayer.PlayerGui.MainGUI.Game.CoinBags.Container:GetChildren()) do
+            if bag:IsA("Frame") and bag.Visible == true then
+                coinformat = bag
+                return true
+            end
+        end
+    end)
+    if suc == true then return needret1 end
+end
+
+function canfly(coin)
+    return coin:FindFirstChild("TouchInterest") ~= nil
+end
+
+function findcoin(maxormin)
+    local suc, needret1 = pcall(function()
+        local char = LocalPlayer.Character
+        if not char then return nil end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if not root then return nil end
+        local min = math.huge
+        if maxormin == "max" then min = 0 end
+        local finalcoin = nil
+        for _, coin in pairs(map.CoinContainer:GetChildren()) do
+            if canfly(coin) then
+                local dist = (root.Position - coin.Position).Magnitude
+                if maxormin == "max" then
+                    if dist > min then min = dist; finalcoin = coin end
+                else
+                    if dist < min then min = dist; finalcoin = coin end
+                end
+            end
+        end
+        return finalcoin
+    end)
+    return needret1
+end
+
+function findmap()
+    local suc, needret1 = pcall(function()
+        for _, map1 in pairs(Workspace:GetChildren()) do
+            if map1:FindFirstChild("CoinContainer") then
+                map = map1
+                return true
+            end
+        end
+        map = nil
+        return false
+    end)
+    if suc == true then return needret1 end
+end
+findmap()
+
+-- =====================================================================
+-- INGAME / HACKERS
+-- =====================================================================
+local function InGame()
+    pcall(function()
+        local data = ReplicatedStorage.Remotes.Gameplay.GetCurrentPlayerData:InvokeServer()
+        if next(data) == nil then
+            ingame = nil
+            stats.ingame = nil
+        else
+            local myData = data[LocalPlayer.Name]
+            if myData and myData.Dead ~= nil then
+                ingame = (myData.Dead == false)
+                stats.ingame = ingame
+            else
+                ingame = nil
+                stats.ingame = nil
+            end
+        end
+    end)
+end
+
+local hack = {}
+local function haveorno(player)
+    for _, playerhack in ipairs(hack) do
+        if playerhack == player.Name then return true end
+    end
+    return false
+end
+
+local function gethackers()
+    local suc, needret1, needret2 = pcall(function()
+        if ingame == true and vkl == true then
+            for _, player in pairs(Players:GetChildren()) do
+                if player.Name ~= LocalPlayer.Name then
+                    local have = haveorno(player)
+                    if have == false then
+                        if player.Character and player.Character.HumanoidRootPart and LocalPlayer.Character and LocalPlayer.Character.HumanoidRootPart then
+                            local posplayerstart = (player.Character.HumanoidRootPart.Position - LocalPlayer.Character.HumanoidRootPart.Position).Magnitude
+                            if posplayerstart < 10 then
+                                task.wait(3)
+                                if player.Character and player.Character.HumanoidRootPart and LocalPlayer.Character and LocalPlayer.Character.HumanoidRootPart then
+                                    local posplayerfinish = (player.Character.HumanoidRootPart.Position - LocalPlayer.Character.HumanoidRootPart.Position).Magnitude
+                                    if posplayerfinish < 10 then
+                                        table.insert(hack, player.Name)
+                                        if hackhereon then hackhere = true end
+                                        return true, player.Name
+                                    end
+                                end
+                            end
+                        end
+                    else
+                        if player.Character and player.Character.HumanoidRootPart and LocalPlayer.Character and LocalPlayer.Character.HumanoidRootPart then
+                            if (player.Character.HumanoidRootPart.Position - LocalPlayer.Character.HumanoidRootPart.Position).Magnitude < 5 then
+                                if hackhereon then hackhere = true end
+                                return true, player.Name
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end)
+    if suc == true then return needret1, needret2 end
+end
+
+task.spawn(function()
+    while true do
+        local need, player = gethackers()
+        task.wait(3)
+    end
+end)
+
+-- =====================================================================
+-- FARM LOOP
+-- =====================================================================
+local function checkcoin(Tween, coin)
+    local can = canfly(coin)
+    if can == false then
+        Tween:Cancel()
+        Tween:Destroy()
+        return false
+    end
+    if hackhere == true then
+        Tween:Cancel()
+        Tween:Destroy()
+        local coin1 = findcoin("max")
+        if coin1 then
+            time, tween = flyTo(coin1, 20)
+        end
+        task.wait(time)
+        hackhere = false
+    end
+    local coin2 = findcoin("min")
+    if coin2 then
+        if coin2.Position ~= coin.Position then
+            Tween:Cancel()
+            Tween:Destroy()
+            return false
+        end
+    end
+end
+
+local function CheckRoundFinal(haveorno)
+    local text = "40"
+    if haveorno == true then text = "50" end
+    if coinformat:FindFirstChild("CurrencyFrame") and coinformat.CurrencyFrame:FindFirstChild("Icon") and coinformat.CurrencyFrame.Icon:FindFirstChild("Coins") then
+        if coinformat.CurrencyFrame.Icon.Coins.Text == text and coinformat.Visible == true and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("Humanoid") then
+            canfarm = false
+            pr = false
+            noclipfarm()
+            if needkill then
+                LocalPlayer.Character.Humanoid.Health = 0
+            end
+        end
+    end
+end
+
+function OSNOV()
+    while vkl == true do
+        f = getcoinbag()
+        if f == true and pr == true then
+            if haveelite then CheckRoundFinal(true) else CheckRoundFinal(false) end
+        end
+
+        if ingame == true and canfarm == true then
+            task.wait()
+            pr = true
+            noclipfarm()
+            flagfling = true
+
+            findmap()
+            while map == nil do
+                findmap()
+                task.wait()
+            end
+            local coin = findcoin("min")
+            local time, tween = nil, nil
+            if coin then
+                time, tween = flyTo(coin, 20)
+                if time then
+                    local start = tick()
+                    while tick() - start < time do
+                        local needLeave = checkcoin(tween, coin)
+                        task.wait()
+                        if needLeave == false then break end
+                    end
+                    tween:Destroy()
+                end
+            end
+        else
+            task.wait()
+        end
+    end
+end
+
+task.spawn(function()
+    while true do
+        task.wait()
+        pcall(InGame)
+    end
+end)
+
+task.spawn(function()
+    while true do
+        task.wait()
+        if ingame == false then
+            while ingame == false do task.wait(0.1) end
+            canfarm = true
+        end
+    end
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        getcoinbag()
+        if coinformat ~= nil then
+            if coinformat:FindFirstChild("CurrencyFrame")
+               and coinformat.CurrencyFrame:FindFirstChild("Icon")
+               and coinformat.CurrencyFrame.Icon:FindFirstChild("Coins") then
+                local coininround = tonumber(coinformat.CurrencyFrame.Icon.Coins.Text)
+                if coininround then
+                    coinsave(coininround)
+                end
+            end
+        end
+    end
+end)
+
+-- =====================================================================
+-- COMMANDS
+-- =====================================================================
+handle_command = function(cmd)
+    if cmd == "farm_on" then
+        if not vkl then vkl = true; task.spawn(OSNOV) end
+    elseif cmd == "farm_off" then
+        vkl = false
+    elseif cmd == "fling_on" then
+        needflingmur = true
+    elseif cmd == "fling_off" then
+        needflingmur = false
+        touchFlingRunning = false
+    elseif cmd == "kill_on" then
+        needkill = true
+    elseif cmd == "kill_off" then
+        needkill = false
+    elseif cmd == "antifling_on" then
+        antiflingstart = true
+        antiflingstartrender()
+    elseif cmd == "antifling_off" then
+        antiflingstart = false
+    elseif cmd == "avoidhacks_on" then
+        hackhereon = true
+    elseif cmd == "avoidhacks_off" then
+        hackhereon = false
+    elseif cmd == "server_hop" then
+        warn("[HOP] Получена команда server_hop")
+        local ok = hopToGoodServer()
+        if not ok then
+            warn("[HOP] server_hop не удался, повтор через 10 сек")
+            task.delay(10, function()
+                hopToGoodServer()
+            end)
+        end
+    end
+end
+
+-- =====================================================================
+-- REGISTER + POLL LOOP
+-- =====================================================================
+register_client()
+
+task.spawn(function()
+    while true do
+        task.wait(1)
+        local res = http_post("/poll", {
+            userid = USER_ID,
+            states = current_states(),
+        })
+        if res then
+            if res.commands then
+                for _, cmd in ipairs(res.commands) do
+                    handle_command(cmd)
+                end
+            end
+            if res.states then
+                apply_states_from_server(res.states)
+            end
+        end
+    end
+end)
